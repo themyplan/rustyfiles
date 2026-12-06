@@ -1,0 +1,116 @@
+# A Persian (fa) build of this fork, Windows x64 only.
+#
+# It changes nothing for anyone else: it builds the branch as it is and puts what it built into a
+# release of this fork. The zip is also split into small pieces beside it, because the tool that
+# asked for this build can only download a few megabytes in one response (SHA256SUMS.txt is the
+# checksum of the whole zip, so the pieces can be put back together and checked).
+#
+# Run it by pushing to a feat/ branch, or by hand from the Actions tab.
+name: Windows build (Persian)
+
+on:
+  push:
+    branches: ["feat/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  texts:
+    name: Persian texts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every Persian text is there and keeps its placeholders
+        run: python3 scripts/i18n_check.py fa-IR
+
+  build:
+    name: Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build cache
+        uses: Swatinem/rust-cache@v2
+      - name: Build (the release workflow's x64 build, without ARM64)
+        run: cargo build --release --locked -p rf-app -p rf-dialog -p rf-shellguard -p rf-elevate
+      - name: The i18n tests (Persian offered, its texts wrapped for drawing)
+        run: cargo test --release -p rf-app --lib i18n
+      - name: The Persian table is inside the program
+        shell: pwsh
+        run: |
+          # the Persian text of one key ("Yeni klasör"), taken from the project's own file, searched
+          # in the built program as its UTF-8 bytes: the locale files are embedded by build.rs
+          $fa = Get-Content crates/rf-app/locales/fa-IR.json -Raw -Encoding utf8 | ConvertFrom-Json
+          $needle = [System.Text.Encoding]::UTF8.GetBytes($fa.'7ffae596')
+          $bytes = [System.IO.File]::ReadAllBytes("target/release/rustyfiles.exe")
+          $found = $false
+          $start = 0
+          while ($start -le $bytes.Length - $needle.Length) {
+            $at = [Array]::IndexOf($bytes, [byte]$needle[0], $start)
+            if ($at -lt 0) { break }
+            if ($at + $needle.Length -le $bytes.Length) {
+              $ok = $true
+              for ($j = 1; $j -lt $needle.Length; $j++) {
+                if ($bytes[$at + $j] -ne $needle[$j]) { $ok = $false; break }
+              }
+              if ($ok) { $found = $true; break }
+            }
+            $start = $at + 1
+          }
+          "Persian text found in rustyfiles.exe: $found"
+          if (-not $found) { throw "the Persian texts are not in the built program" }
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory publish | Out-Null
+          Copy-Item target/release/rustyfiles.exe, target/release/directlook.exe, target/release/rustyfiles-shellguard.exe, target/release/rustyfiles-elevated.exe, target/release/rustyfiles_dialog.dll, LICENSE publish
+          Set-Content -Encoding utf8 publish/PERSIAN-BUILD.txt @(
+            'rustyfiles - Persian (fa) build, Windows x64',
+            '===========================================',
+            '',
+            'A build of themyplan/rustyfiles (a fork of gelenmedya/rustyfiles) with the Persian',
+            'interface offered.',
+            '',
+            '- Run rustyfiles.exe. No installer, no administrator rights.',
+            '- Persian is in Settings > General > Language (فارسی). A Windows whose own display',
+            '  language is Persian opens in Persian by itself.',
+            '- The texts are the project own Persian file (crates/rf-app/locales/fa-IR.json), all 2712',
+            '  of them.',
+            '- Persian texts are drawn right to left. The rest of the interface is still laid out left',
+            '  to right: the project has not mirrored it yet.',
+            '',
+            'این نسخهٔ ویندوز rustyfiles با رابط فارسی است. rustyfiles.exe را اجرا کنید.',
+            'فارسی در تنظیمات › عمومی › زبان در دسترس است و اگر زبان ویندوز فارسی باشد، برنامه خودش',
+            'فارسی باز میشود. متنها راستبهچپ کشیده میشوند، اما چیدمان کلی پنجرهها هنوز',
+            'چپبهراست است.'
+          )
+          Compress-Archive -Path publish/* -DestinationPath rustyfiles-windows-persian.zip -Force
+      - name: Checksum and small pieces
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash rustyfiles-windows-persian.zip -Algorithm SHA256).Hash
+          "$hash  rustyfiles-windows-persian.zip" | Out-File -Encoding ascii SHA256SUMS.txt
+          New-Item -ItemType Directory parts | Out-Null
+          $bytes = [System.IO.File]::ReadAllBytes("rustyfiles-windows-persian.zip")
+          $chunk = 4MB
+          $i = 0
+          $o = 0
+          while ($o -lt $bytes.Length) {
+            $len = [Math]::Min($chunk, $bytes.Length - $o)
+            $part = New-Object byte[] $len
+            [Array]::Copy($bytes, $o, $part, 0, $len)
+            [System.IO.File]::WriteAllBytes(("parts/rustyfiles-windows-persian.zip.{0:d3}" -f $i), $part)
+            $o += $chunk
+            $i++
+          }
+          Get-Item rustyfiles-windows-persian.zip | Select-Object Name, Length
+          Get-ChildItem parts | Select-Object Name, Length
+      - name: Publish into this fork's releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "fa-persian-windows-${{ github.run_number }}" --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Persian (fa) Windows build ${{ github.run_number }}" --notes "Built from ${{ github.sha }} on ${{ github.ref_name }}. Windows x64. rustyfiles-windows-persian.zip is the build; the .zip.NNN files beside it are the same zip split into pieces small enough for the downloader that asked for this build, and SHA256SUMS.txt is the checksum of the whole zip." rustyfiles-windows-persian.zip parts/* SHA256SUMS.txt

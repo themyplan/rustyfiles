@@ -57,7 +57,8 @@ impl Lang {
         }
     }
 
-    /// The language's own name for itself ("Deutsch", "日本語").
+    /// The language's own name for itself ("Deutsch", "日本語"). A right-to-left one comes wrapped
+    /// in the right-to-left isolate, so the language list draws it in the right order ("فارسی").
     pub fn native_name(self) -> &'static str {
         match self {
             Lang::System => "",
@@ -70,11 +71,17 @@ impl Lang {
         }
     }
 
-    /// Every language offered: Turkish, English, then the locale files, by name. Right-to-left
-    /// languages are left out until GPUI lays text out right to left (they draw reversed now).
+    /// Every language offered: Turkish, English, then the locale files, by name. Arabic and Hebrew
+    /// are left out until the whole interface is mirrored (it is drawn left to right); Persian is
+    /// offered: its texts go through the right-to-left isolate in [`table`], the way a Persian file
+    /// name is wrapped by `rtl::display_text`, so the toolkit draws them in the right order with
+    /// their letters joined.
     pub fn all() -> Vec<Lang> {
         let mut v = vec![Lang::Tr, Lang::En];
-        let mut others: Vec<Lang> = (0..LOCALES.len() as u16).map(Lang::Other).filter(|l| !l.is_rtl()).collect();
+        let mut others: Vec<Lang> = (0..LOCALES.len() as u16)
+            .map(Lang::Other)
+            .filter(|l| !l.is_rtl() || l.code() == OFFERED_RTL)
+            .collect();
         others.sort_by_key(|l| l.native_name().to_lowercase());
         v.extend(others);
         v
@@ -87,8 +94,13 @@ impl Lang {
     }
 }
 
-/// Written right to left; translated, but not offered yet (see [`Lang::all`]).
+/// Written right to left. Arabic and Hebrew are translated but not offered yet; Persian is (see
+/// [`Lang::all`] and [`OFFERED_RTL`]).
 const RTL: &[&str] = &["ar", "he-IL", "fa-IR"];
+
+/// The right-to-left language that is offered. Its texts are wrapped in the right-to-left isolate by
+/// [`table`], so the interface is readable in it; Arabic and Hebrew wait for the same treatment.
+const OFFERED_RTL: &str = "fa-IR";
 
 impl Serialize for Lang {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -116,7 +128,8 @@ const NATIVE: &[(&str, &str)] = &[
     ("en-GB", "English (United Kingdom)"),
     ("es-419", "Español (Latinoamérica)"),
     ("es-ES", "Español (España)"),
-    ("fa-IR", "فارسی"),
+    // ("فارسی" in the language list reads right to left: wrapped the way a Persian file name is, rtl.rs)
+    ("fa-IR", "\u{2067}فارسی\u{2069}"),
     ("fi-FI", "Suomi"),
     ("fil-PH", "Filipino"),
     ("fr-FR", "Français"),
@@ -161,8 +174,14 @@ fn match_tag(tag: &str) -> Lang {
     match lang {
         "tr" => return Lang::Tr,
         "en" if lower != "en-gb" => return Lang::En,
-        // right to left: English until GPUI can draw it
-        "ar" | "he" | "iw" | "fa" => return Lang::En,
+        // right to left: English for the languages that are not offered yet
+        "ar" | "he" | "iw" => return Lang::En,
+        "fa" => {
+            return LOCALES
+                .iter()
+                .position(|l| l.0.eq_ignore_ascii_case(OFFERED_RTL))
+                .map_or(Lang::En, |i| Lang::Other(i as u16));
+        }
         _ => {}
     }
     let pick = |code: &str| LOCALES.iter().position(|l| l.0.eq_ignore_ascii_case(code)).map(|i| Lang::Other(i as u16));
@@ -291,8 +310,13 @@ fn table(i: u16) -> Option<&'static HashMap<u32, &'static str>> {
             log::warn!("i18n: {} unreadable: {e}", LOCALES[i as usize].0);
             HashMap::new()
         });
+        // A right-to-left language's texts are wrapped in the right-to-left isolate (U+2067 ... U+2069)
+        // the way a right-to-left file name is (`rtl::display_text`): the toolkit then draws each text
+        // right to left, with its letters joined, whatever the direction of the text around it. A text
+        // whose first strong character is Latin ("git çalıştırılamadı" in Persian) stays as it is.
+        let rtl = RTL.contains(&LOCALES[i as usize].0);
         raw.into_iter()
-            .filter_map(|(k, v)| Some((u32::from_str_radix(&k, 16).ok()?, &*Box::leak(v.into_boxed_str()))))
+            .filter_map(|(k, v)| Some((u32::from_str_radix(&k, 16).ok()?, &*Box::leak(if rtl { crate::rtl::display_text(&v) } else { v }.into_boxed_str()))))
             .collect()
     }))
 }
@@ -483,9 +507,15 @@ mod tests {
         for l in Lang::all() {
             assert_eq!(Lang::from_code(l.code()), l);
             assert!(!l.native_name().is_empty());
-            assert!(!l.is_rtl());
+            // the ones that wait for a mirrored interface stay out of the list; Persian is offered
+            assert!(!l.is_rtl() || l.code() == OFFERED_RTL);
         }
+        assert!(Lang::all().iter().any(|l| l.code() == OFFERED_RTL), "Persian is in the language list");
         assert_eq!(match_tag("ar-SA"), Lang::En);
+        if let Some(i) = LOCALES.iter().position(|l| l.0 == "fa-IR") {
+            assert_eq!(match_tag("fa-IR"), Lang::Other(i as u16));
+            assert_eq!(match_tag("fa"), Lang::Other(i as u16), "a Persian Windows opens in Persian");
+        }
         if let Some(i) = LOCALES.iter().position(|l| l.0 == "de-DE") {
             assert_eq!(match_tag("de-AT"), Lang::Other(i as u16));
         }
@@ -495,6 +525,20 @@ mod tests {
         if let Some(i) = LOCALES.iter().position(|l| l.0 == "es-419") {
             assert_eq!(match_tag("es-MX"), Lang::Other(i as u16));
         }
+    }
+
+    #[test]
+    fn a_right_to_left_language_draws_its_texts_in_an_isolate() {
+        let Some(i) = LOCALES.iter().position(|l| l.0 == "fa-IR") else {
+            return;
+        };
+        set(Lang::Other(i as u16));
+        // Persian: wrapped in the isolate, so the toolkit draws the words right to left
+        let text = t("Yeni klasör");
+        assert!(text.starts_with('\u{2067}') && text.ends_with('\u{2069}'), "{text:?}");
+        // a text whose first strong character is Latin is left as it is (it reads left to right)
+        assert_eq!(t("git çalıştırılamadı"), "git اجرا نشد");
+        set(Lang::Tr);
     }
 
     #[test]
