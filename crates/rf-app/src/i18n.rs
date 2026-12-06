@@ -237,7 +237,8 @@ thread_local! {
 }
 
 // The same for the scope: whether the active language covers the whole interface or the settings and the menus only. The value
-// a test sets is its own thread's, like its language.
+// a test sets is its own thread's, like its language, so this one is only read outside a test build (see `scope_is_full`).
+#[cfg_attr(test, allow(dead_code))]
 static FULL: AtomicBool = AtomicBool::new(false);
 
 #[cfg(test)]
@@ -318,8 +319,10 @@ pub fn set_scope(full: bool) {
 
 /// Whether the whole interface is translated (see [`set_scope`]).
 pub fn scope_is_full() -> bool {
+    // IN A TEST BUILD a thread that set nothing translates the whole interface, the way it did before the scope existed, so the
+    // tests of the texts read them all; a test that is about the partial scope sets it itself (see `set_scope`).
     #[cfg(test)]
-    return TEST_FULL.get().unwrap_or_else(|| FULL.load(Ordering::Relaxed));
+    return TEST_FULL.get().unwrap_or(true);
     #[cfg(not(test))]
     FULL.load(Ordering::Relaxed)
 }
@@ -571,7 +574,7 @@ mod tests {
             return;
         };
         set(Lang::Other(i as u16));
-        set_scope(true); // the tests' default scope is the setting's (the settings and the menus only)
+        set_scope(true); // the whole interface: this test is about the texts of a full language
         // Persian: wrapped in the isolate, so the toolkit draws the words right to left
         let text = t("Yeni klasör");
         assert!(text.starts_with('\u{2067}') && text.ends_with('\u{2069}'), "{text:?}");
@@ -590,7 +593,8 @@ mod tests {
         set_scope(true);
         assert!(t("Yeni klasör").starts_with('\u{2067}'), "the whole interface is translated");
         set_scope(false);
-        // a text of Settings keeps the language, one the settings and the menus do not name reads in English
+        // a text of Settings keeps the language, one the settings and the menus do not name reads in English (and so do the
+        // counted texts, which are not part of the scope)
         assert!(crate::i18n_scope::SETTINGS_AND_MENUS.binary_search(&key_id("Dil")).is_ok(), "the language row is in the scope");
         assert_eq!(t("Dil"), "\u{2067}زبان\u{2069}");
         assert!(crate::i18n_scope::SETTINGS_AND_MENUS.binary_search(&key_id("Yeni klasör")).is_err());
