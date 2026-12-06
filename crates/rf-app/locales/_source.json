@@ -16499,5 +16499,29 @@
   "key": "Tüm sütunları sığdır",
   "tr": "Tüm sütunları sığdır",
   "en": "Size all columns to fit"
+ },
+ {
+  "id": "a719b3fa",
+  "key": "Çeviri kapsamı",
+  "tr": "Çeviri kapsamı",
+  "en": "Translation scope"
+ },
+ {
+  "id": "1887d511",
+  "key": "Dilin kapsadığı metinler: yalnızca ayarlar ve menüler, ya da bütün arayüz",
+  "tr": "Dilin kapsadığı metinler: yalnızca ayarlar ve menüler, ya da bütün arayüz",
+  "en": "Which texts the language covers: only the settings and the menus, or the whole interface"
+ },
+ {
+  "id": "fc9c9875",
+  "key": "Yalnızca ayarlar ve menüler",
+  "tr": "Yalnızca ayarlar ve menüler",
+  "en": "Settings and menus only"
+ },
+ {
+  "id": "f3bf0570",
+  "key": "Tam çeviri",
+  "tr": "Tam çeviri",
+  "en": "Full translation"
  }
 ]

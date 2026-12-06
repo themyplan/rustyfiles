@@ -682,12 +682,29 @@ fn is_default_preview_height(h: &f32) -> bool {
     *h == rf_core::previewpane::BOTTOM_DEFAULT_H
 }
 
+/// How much of the interface the language covers (Settings › Translation scope): the settings and the menus only, which is what
+/// a language whose long texts are not trusted yet is offered with, or everything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LangScope {
+    /// The settings and the menus only (see `crate::i18n_scope::SETTINGS_AND_MENUS`); every other text reads in English.
+    #[default]
+    #[serde(rename = "settings")]
+    Settings,
+    /// The whole interface.
+    #[serde(rename = "full")]
+    Full,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub theme: ThemePref,
     /// UI language (`system` follows the Windows UI language).
     pub language: Lang,
+    /// How much of the interface the language covers: the settings and the menus only, or everything (Settings › Translation
+    /// scope, see `crate::i18n_scope`).
+    pub language_scope: LangScope,
     pub default_view: DefaultView,
     /// The size a folder without a layout of its own opens at (Discussion 730): the row size of Details and List, and the tile size
     /// of the grid, as indexes of their size steps (0 the smallest, 4 the largest).
@@ -1454,6 +1471,7 @@ impl Default for Settings {
         Self {
             theme: ThemePref::System,
             language: Lang::System,
+            language_scope: LangScope::Settings,
             default_view: DefaultView::Adaptive,
             default_row_size: 1,
             default_grid_size: 2,
@@ -2166,6 +2184,7 @@ impl Settings {
         rf_win::dock::preview::set_size(self.dock_preview_size.max(1) as f32 / 100.0);
         sync_name_index(self.name_index, &self.index_excluded, self.index_hard_drives, &self.index_drives, &self.index_clouds);
         crate::i18n::set(self.language);
+        crate::i18n::set_scope(self.language_scope == LangScope::Full);
         crate::aliases::set(self.folder_aliases.clone());
         crate::quick_search::set_include_hidden(self.show_hidden);
         rf_win::openrules::set(self.open_rules.clone());

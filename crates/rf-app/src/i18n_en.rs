@@ -2722,4 +2722,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Geçersiz sürücü harfi", "Invalid drive letter"),
     ("{letter}: sürücüsü çıkarılabilir değil", "Drive {letter}: can't be ejected"),
     ("Uzak depolar okunamadı", "Couldn't read the remotes"),
+    ("Çeviri kapsamı", "Translation scope"),
+    ("Dilin kapsadığı metinler: yalnızca ayarlar ve menüler, ya da bütün arayüz", "Which texts the language covers: only the settings and the menus, or the whole interface"),
+    ("Yalnızca ayarlar ve menüler", "Settings and menus only"),
+    ("Tam çeviri", "Full translation"),
 ];

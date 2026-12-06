@@ -15,7 +15,7 @@ use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::select_box::{Choice, select_box};
 use crate::i18n::Lang;
 use crate::settings::{
-    self, AnimPref, BackdropPref, ClickPref, DatePref, DefaultView, DeletePref, IconThemePref, IdePref, PlaceholderIconsPref, RendererPref, Settings, StartupPref,
+    self, AnimPref, BackdropPref, ClickPref, DatePref, DefaultView, DeletePref, IconThemePref, IdePref, LangScope, PlaceholderIconsPref, RendererPref, Settings, StartupPref,
     ThemePref,
 };
 use crate::t;
@@ -484,6 +484,21 @@ pub(crate) fn beside(control: AnyElement) -> Div {
     h_flex().flex_shrink_0().max_w_full().ml_auto().child(control)
 }
 
+/// A settings row's text: one element for a left-to-right text, and for a right-to-left one a row of its own words, which reads
+/// from the right and breaks the lines itself — the toolkit misplaces a wrapped right-to-left run (see `rtl::row_words`).
+fn row_text(text: &str, desc: bool, p: &Palette) -> AnyElement {
+    let words = crate::rtl::row_words(text);
+    let style = |d: Div| if desc { d.text_xs().text_color(p.text_secondary) } else { d.text_sm() };
+    if words.is_empty() {
+        return style(div().child(text.to_string())).into_any_element();
+    }
+    let mut row = h_flex().w_full().flex_row_reverse().flex_wrap().gap_x_1();
+    for word in words {
+        row = row.child(style(div().child(word)));
+    }
+    row.into_any_element()
+}
+
 pub(crate) fn card_body(p: &Palette, icon: L, title: SharedString, desc: Option<SharedString>, control: Option<AnyElement>) -> Div {
     note_setting(&title, desc.as_deref());
     let marked = title.clone();
@@ -508,8 +523,8 @@ pub(crate) fn card_body(p: &Palette, icon: L, title: SharedString, desc: Option<
                         .flex_1()
                         .min_w_0()
                         .gap_0p5()
-                        .child(div().text_sm().child(title))
-                        .children(desc.map(|d| div().text_xs().text_color(p.text_secondary).child(d))),
+                        .child(row_text(&title, false, p))
+                        .children(desc.map(|d| row_text(&d, true, p))),
                 ),
         )
         .children(control.map(beside));
@@ -692,8 +707,8 @@ fn sub(p: &Palette, title: &str, desc: Option<&str>, control: AnyElement) -> Any
             v_flex()
                 .flex_1()
                 .min_w(px(WORDS_MIN))
-                .child(div().text_sm().child(title.to_string()))
-                .children(desc.map(|d| div().text_xs().text_color(p.text_secondary).child(d.to_string()))),
+                .child(row_text(title, false, p))
+                .children(desc.map(|d| row_text(d, true, p))),
         )
         .child(beside(control));
     found_mark(title, p, row).into_any_element()
@@ -717,8 +732,8 @@ fn sub_icon(p: &Palette, icon: L, title: &str, desc: Option<&str>, control: AnyE
             v_flex()
                 .flex_1()
                 .min_w(px(WORDS_MIN))
-                .child(div().text_sm().child(title.to_string()))
-                .children(desc.map(|d| div().text_xs().text_color(p.text_secondary).child(d.to_string()))),
+                .child(row_text(title, false, p))
+                .children(desc.map(|d| row_text(d, true, p))),
         )
         .child(beside(control));
     found_mark(title, p, row).into_any_element()
@@ -1079,6 +1094,22 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     .chain(Lang::all().into_iter().map(|l| (l, l.native_name().to_string())))
                     .collect(),
                 |s, v| s.language = v,
+            ),
+        ),
+        card(
+            p,
+            L::CaseSensitive,
+            t!("Çeviri kapsamı"),
+            Some(t!("Dilin kapsadığı metinler: yalnızca ayarlar ve menüler, ya da bütün arayüz")),
+            dropdown(
+                "langscope",
+                p,
+                s.language_scope,
+                vec![
+                    (LangScope::Settings, t!("Yalnızca ayarlar ve menüler").into()),
+                    (LangScope::Full, t!("Tam çeviri").into()),
+                ],
+                |s, v| s.language_scope = v,
             ),
         ),
         card(

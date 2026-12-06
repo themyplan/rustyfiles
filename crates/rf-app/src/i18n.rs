@@ -9,9 +9,13 @@
 //! A locale file maps ids to text: the id of a key is its FNV-1a 32 hash in hex
 //! (`locales/_source.json` lists every key with its id; `scripts/i18n_check.py` checks files).
 //! A missing text falls back to English, then to the Turkish source.
+//!
+//! A language covers the whole interface, or — if the user asks for less (Settings › Translation
+//! scope) — the settings and the menus only, the ids in `i18n_scope::SETTINGS_AND_MENUS`; every
+//! other text then reads in English.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -57,7 +61,8 @@ impl Lang {
         }
     }
 
-    /// The language's own name for itself ("Deutsch", "日本語").
+    /// The language's own name for itself ("Deutsch", "日本語"). A right-to-left one comes wrapped
+    /// in the right-to-left isolate, so the language list draws it in the right order ("فارسی").
     pub fn native_name(self) -> &'static str {
         match self {
             Lang::System => "",
@@ -70,11 +75,17 @@ impl Lang {
         }
     }
 
-    /// Every language offered: Turkish, English, then the locale files, by name. Right-to-left
-    /// languages are left out until GPUI lays text out right to left (they draw reversed now).
+    /// Every language offered: Turkish, English, then the locale files, by name. Arabic and Hebrew
+    /// are left out until the whole interface is mirrored (it is drawn left to right); Persian is
+    /// offered: its texts go through the right-to-left isolate in [`table`], the way a Persian file
+    /// name is wrapped by `rtl::display_text`, so the toolkit draws them in the right order with
+    /// their letters joined.
     pub fn all() -> Vec<Lang> {
         let mut v = vec![Lang::Tr, Lang::En];
-        let mut others: Vec<Lang> = (0..LOCALES.len() as u16).map(Lang::Other).filter(|l| !l.is_rtl()).collect();
+        let mut others: Vec<Lang> = (0..LOCALES.len() as u16)
+            .map(Lang::Other)
+            .filter(|l| !l.is_rtl() || l.code() == OFFERED_RTL)
+            .collect();
         others.sort_by_key(|l| l.native_name().to_lowercase());
         v.extend(others);
         v
@@ -87,8 +98,13 @@ impl Lang {
     }
 }
 
-/// Written right to left; translated, but not offered yet (see [`Lang::all`]).
+/// Written right to left. Arabic and Hebrew are translated but not offered yet; Persian is (see
+/// [`Lang::all`] and [`OFFERED_RTL`]).
 const RTL: &[&str] = &["ar", "he-IL", "fa-IR"];
+
+/// The right-to-left language that is offered. Its texts are wrapped in the right-to-left isolate by
+/// [`table`], so the interface is readable in it; Arabic and Hebrew wait for the same treatment.
+const OFFERED_RTL: &str = "fa-IR";
 
 impl Serialize for Lang {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -116,7 +132,8 @@ const NATIVE: &[(&str, &str)] = &[
     ("en-GB", "English (United Kingdom)"),
     ("es-419", "Español (Latinoamérica)"),
     ("es-ES", "Español (España)"),
-    ("fa-IR", "فارسی"),
+    // ("فارسی" in the language list reads right to left: wrapped the way a Persian file name is, rtl.rs)
+    ("fa-IR", "\u{2067}فارسی\u{2069}"),
     ("fi-FI", "Suomi"),
     ("fil-PH", "Filipino"),
     ("fr-FR", "Français"),
@@ -161,8 +178,14 @@ fn match_tag(tag: &str) -> Lang {
     match lang {
         "tr" => return Lang::Tr,
         "en" if lower != "en-gb" => return Lang::En,
-        // right to left: English until GPUI can draw it
-        "ar" | "he" | "iw" | "fa" => return Lang::En,
+        // right to left: English for the languages that are not offered yet
+        "ar" | "he" | "iw" => return Lang::En,
+        "fa" => {
+            return LOCALES
+                .iter()
+                .position(|l| l.0.eq_ignore_ascii_case(OFFERED_RTL))
+                .map_or(Lang::En, |i| Lang::Other(i as u16));
+        }
         _ => {}
     }
     let pick = |code: &str| LOCALES.iter().position(|l| l.0.eq_ignore_ascii_case(code)).map(|i| Lang::Other(i as u16));
@@ -211,6 +234,15 @@ static ACTIVE: AtomicU16 = AtomicU16::new(0);
 #[cfg(test)]
 thread_local! {
     static TEST_ACTIVE: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+}
+
+// The same for the scope: whether the active language covers the whole interface or the settings and the menus only. The value
+// a test sets is its own thread's, like its language.
+static FULL: AtomicBool = AtomicBool::new(false);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_FULL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// Sets the UI language (resolving `System`) and the number-format words in rf-core.
@@ -274,6 +306,24 @@ pub fn active() -> Lang {
     }
 }
 
+/// Sets how much of the interface the active language covers: everything, or only the settings and the menus (the ids in
+/// `i18n_scope::SETTINGS_AND_MENUS`), every other text reading in English. Takes effect at the next lookup, so a window
+/// refresh is enough.
+pub fn set_scope(full: bool) {
+    #[cfg(test)]
+    TEST_FULL.set(Some(full));
+    #[cfg(not(test))]
+    FULL.store(full, Ordering::Relaxed);
+}
+
+/// Whether the whole interface is translated (see [`set_scope`]).
+pub fn scope_is_full() -> bool {
+    #[cfg(test)]
+    return TEST_FULL.get().unwrap_or_else(|| FULL.load(Ordering::Relaxed));
+    #[cfg(not(test))]
+    FULL.load(Ordering::Relaxed)
+}
+
 pub fn is_tr() -> bool {
     active() == Lang::Tr
 }
@@ -291,8 +341,13 @@ fn table(i: u16) -> Option<&'static HashMap<u32, &'static str>> {
             log::warn!("i18n: {} unreadable: {e}", LOCALES[i as usize].0);
             HashMap::new()
         });
+        // A right-to-left language's texts are wrapped in the right-to-left isolate (U+2067 ... U+2069)
+        // the way a right-to-left file name is (`rtl::display_text`): the toolkit then draws each text
+        // right to left, with its letters joined, whatever the direction of the text around it. A text
+        // whose first strong character is Latin ("git çalıştırılamadı" in Persian) stays as it is.
+        let rtl = RTL.contains(&LOCALES[i as usize].0);
         raw.into_iter()
-            .filter_map(|(k, v)| Some((u32::from_str_radix(&k, 16).ok()?, &*Box::leak(v.into_boxed_str()))))
+            .filter_map(|(k, v)| Some((u32::from_str_radix(&k, 16).ok()?, &*Box::leak(if rtl { crate::rtl::display_text(&v) } else { v }.into_boxed_str()))))
             .collect()
     }))
 }
@@ -332,7 +387,13 @@ fn lookup(key: &str) -> Option<&'static str> {
     match active() {
         Lang::Tr | Lang::System => None,
         Lang::En => EN.get(key).copied(),
-        Lang::Other(i) => table(i).and_then(|t| t.get(&key_id(key)).copied()).or_else(|| EN.get(key).copied()),
+        Lang::Other(i) => {
+            // A language that covers the settings and the menus only reads in English everywhere else.
+            if !scope_is_full() && crate::i18n_scope::SETTINGS_AND_MENUS.binary_search(&key_id(key)).is_err() {
+                return EN.get(key).copied();
+            }
+            table(i).and_then(|t| t.get(&key_id(key)).copied()).or_else(|| EN.get(key).copied())
+        }
     }
 }
 
@@ -411,7 +472,8 @@ pub fn td(s: &str) -> String {
 /// A counted / templated text of a non-Turkish, non-English language ("@items_one"...).
 fn template(key: &str) -> Option<&'static str> {
     match active() {
-        Lang::Other(i) => table(i).and_then(|t| t.get(&key_id(key)).copied()),
+        // the counted ones are not part of the settings' and the menus' texts, so a partial scope counts in English
+        Lang::Other(i) if scope_is_full() => table(i).and_then(|t| t.get(&key_id(key)).copied()),
         _ => None,
     }
 }
@@ -483,9 +545,15 @@ mod tests {
         for l in Lang::all() {
             assert_eq!(Lang::from_code(l.code()), l);
             assert!(!l.native_name().is_empty());
-            assert!(!l.is_rtl());
+            // the ones that wait for a mirrored interface stay out of the list; Persian is offered
+            assert!(!l.is_rtl() || l.code() == OFFERED_RTL);
         }
+        assert!(Lang::all().iter().any(|l| l.code() == OFFERED_RTL), "Persian is in the language list");
         assert_eq!(match_tag("ar-SA"), Lang::En);
+        if let Some(i) = LOCALES.iter().position(|l| l.0 == "fa-IR") {
+            assert_eq!(match_tag("fa-IR"), Lang::Other(i as u16));
+            assert_eq!(match_tag("fa"), Lang::Other(i as u16), "a Persian Windows opens in Persian");
+        }
         if let Some(i) = LOCALES.iter().position(|l| l.0 == "de-DE") {
             assert_eq!(match_tag("de-AT"), Lang::Other(i as u16));
         }
@@ -495,6 +563,40 @@ mod tests {
         if let Some(i) = LOCALES.iter().position(|l| l.0 == "es-419") {
             assert_eq!(match_tag("es-MX"), Lang::Other(i as u16));
         }
+    }
+
+    #[test]
+    fn a_right_to_left_language_draws_its_texts_in_an_isolate() {
+        let Some(i) = LOCALES.iter().position(|l| l.0 == "fa-IR") else {
+            return;
+        };
+        set(Lang::Other(i as u16));
+        set_scope(true); // the tests' default scope is the setting's (the settings and the menus only)
+        // Persian: wrapped in the isolate, so the toolkit draws the words right to left
+        let text = t("Yeni klasör");
+        assert!(text.starts_with('\u{2067}') && text.ends_with('\u{2069}'), "{text:?}");
+        // a text whose first strong character is Latin is left as it is (it reads left to right)
+        assert_eq!(t("git çalıştırılamadı"), "git اجرا نشد");
+        set_scope(true);
+        set(Lang::Tr);
+    }
+
+    #[test]
+    fn a_partly_translated_language_reads_in_english_outside_the_settings() {
+        let Some(i) = LOCALES.iter().position(|l| l.0 == "fa-IR") else {
+            return;
+        };
+        set(Lang::Other(i as u16));
+        set_scope(true);
+        assert!(t("Yeni klasör").starts_with('\u{2067}'), "the whole interface is translated");
+        set_scope(false);
+        // a text of Settings keeps the language, one the settings and the menus do not name reads in English
+        assert!(crate::i18n_scope::SETTINGS_AND_MENUS.binary_search(&key_id("Dil")).is_ok(), "the language row is in the scope");
+        assert_eq!(t("Dil"), "\u{2067}زبان\u{2069}");
+        assert!(crate::i18n_scope::SETTINGS_AND_MENUS.binary_search(&key_id("Yeni klasör")).is_err());
+        assert_eq!(t("Yeni klasör"), "New folder");
+        set_scope(true);
+        set(Lang::Tr);
     }
 
     #[test]
